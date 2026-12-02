@@ -1,5 +1,5 @@
 // ===== Bubblily Service Worker =====
-const CACHE_NAME = 'bubblily-v4';
+const CACHE_NAME = 'bubblily-v5';
 
 // Fichiers à mettre en cache pour le mode hors-ligne
 const ASSETS_TO_CACHE = [
