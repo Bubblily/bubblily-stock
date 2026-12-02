@@ -377,7 +377,6 @@ body{font-family:-apple-system,'SF Pro Text','Helvetica Neue',sans-serif;backgro
         <span style="font-size:12px;color:var(--text2);">+ Ventes du jour</span>
         <span style="font-size:13px;font-weight:600;color:var(--accent);" id="fermeture-ventes-jour">0,00 DH</span>
       </div>
-      <div style="font-size:11px;color:var(--text3);margin:-2px 0 6px 10px;" id="fermeture-glovo-esp"></div>
       <div style="border-top:1px solid var(--border);padding-top:6px;display:flex;justify-content:space-between;align-items:center;">
         <span style="font-size:13px;font-weight:700;">= Total théorique</span>
         <span style="font-size:16px;font-weight:700;color:var(--accent);" id="fermeture-total-theorique">0,00 DH</span>
@@ -410,17 +409,6 @@ body{font-family:-apple-system,'SF Pro Text','Helvetica Neue',sans-serif;backgro
         <span style="position:absolute;right:10px;top:50%;transform:translateY(-50%);font-size:12px;color:var(--text3);font-weight:600;">DH</span>
       </div>
       <div id="fermeture-tpe-hint" style="font-size:11px;color:var(--text3);margin-top:3px;">Reprenez le total de la journée sur le ticket du TPE. Ce montant n'est pas dans le tiroir : il est retiré du théorique.</div>
-    </div>
-
-    <!-- Commandes Glovo payées par virement -->
-    <div style="margin-bottom:14px;">
-      <div class="label">🛵 Glovo payé par virement — total du jour</div>
-      <div style="position:relative;">
-        <input class="input" id="fermeture-glovo" type="number" placeholder="0.00" step="0.01" min="0" inputmode="decimal"
-               style="padding-right:36px;" oninput="_updateFermetureTotaux();updateFermetureEcart()">
-        <span style="position:absolute;right:10px;top:50%;transform:translateY(-50%);font-size:12px;color:var(--text3);font-weight:600;">DH</span>
-      </div>
-      <div id="fermeture-glovo-hint" style="font-size:11px;color:var(--text3);margin-top:3px;">Ce montant n'est pas dans le tiroir : il est retiré du théorique.</div>
     </div>
 
     <!-- Montant compté physiquement -->
@@ -919,15 +907,7 @@ function startFirebaseSync(){
     DB.tpeCommission=Number(data.tpeCommission)||0;
     DB.inventaires=data.inventaires?Object.values(data.inventaires).sort((a,b)=>a.date>b.date?1:-1):[];
     DB.historique=data.historique?Object.values(data.historique).sort((a,b)=>a.date>b.date?1:-1):[];
-    // Ventes Glovo enregistrées au net par l'ancienne version : afficher le prix Glovo complet
-    DB.historique.forEach(h=>{
-      if(!h.glovo||!Array.isArray(h.entries))return;
-      h.entries.forEach(e=>{if(e.glovo&&e.prixGlovo)e.prixUnit=e.prixGlovo;});
-      h.total=h.entries.reduce((s,e)=>s+(e.qty||0)*(e.prixUnit||0),0);
-      h.totalGlovo=h.total;
-    });
     DB.ventes=data.ventes?Object.values(data.ventes).sort((a,b)=>a.date>b.date?1:-1):[];
-    DB.ventes.forEach(v=>{if(v.glovo&&v.prixGlovo)v.prixUnit=v.prixGlovo;}); // CA Glovo = prix Glovo complet
     DB.prixMatieres=data.prixMatieres||{};
     DB.seuilsCommande=data.seuilsCommande||{};
     DB.chargesFixes=data.chargesFixes?Object.values(data.chargesFixes):[];
@@ -2383,56 +2363,38 @@ let posTpe=false;    // la vente en cours est payée par carte (TPE)
 let posBonsCafe=[];  // bons café offert : [{recetteId,nom,prix,qty}] — remise = prix du café
 
 // ── Mode Glovo ─────────────────────────────────────────────
-// En mode Glovo, chaque article est saisi au prix Glovo (manuel). Le CA compte le prix Glovo complet.
-// La commission Glovo (24 %) est une charge, prise en compte uniquement dans l'onglet Analyse.
-// À la fermeture, les commandes Glovo payées par virement sont déduites du théorique (comme le TPE).
+// En mode Glovo, chaque article est saisi au prix Glovo (manuel) ; la commission Glovo
+// est déduite et seul le net est compté dans le CA. Ces ventes n'entrent pas dans le tiroir-caisse.
 const GLOVO_COMMISSION=24; // % prélevé par Glovo
 let posMode='normal';      // 'normal' | 'glovo'
 let posGlovoPending=null;  // {product,supplements,toppings} en attente de prix
-let posGlovoPaiement='virement'; // 'virement' | 'especes' — comment Glovo paie cette commande
 function glovoNet(brut){return Math.round(brut*(100-GLOVO_COMMISSION))/100;}
 function isGlovo(){return posMode==='glovo';}
 window.openVenteNormale=function(){posMode='normal';openModal('modal-vente');};
 window.openVenteGlovo=function(){posMode='glovo';openModal('modal-vente');};
-// Ventes Glovo d'un jour selon le mode de paiement
-function glovoEspecesJour(ds){return getVentesForDate(ds).filter(v=>v.glovo&&v.glovoPaiement==='especes').reduce((s,v)=>s+v.qty*v.prixUnit,0);}
-function glovoVirementJour(ds){return getVentesForDate(ds).filter(v=>v.glovo&&v.glovoPaiement!=='especes').reduce((s,v)=>s+v.qty*v.prixUnit,0);}
-// Total des ventes du jour (comptoir + Glovo au prix complet)
-function ventesCaisseJour(ds){return getVentesForDate(ds).reduce((s,v)=>s+v.qty*v.prixUnit,0)-remisesBonsJour(ds)+encaissementsPartJour(ds);}
-// Commission Glovo sur une période = charge (onglet Analyse)
-function fraisGlovo(pred){return DB.ventes.filter(v=>v.glovo&&pred(fmtDate(new Date(v.date)))).reduce((s,v)=>s+v.qty*v.prixUnit*GLOVO_COMMISSION/100,0);}
-// Statistiques Glovo sur une période (pred(ds) filtre sur la date YYYY-MM-DD)
-function glovoStats(pred){
-  const vs=DB.ventes.filter(v=>v.glovo&&pred(fmtDate(new Date(v.date))));
-  const byProd={};const cmd={};let brut=0,net=0,units=0,coutMat=0,especes=0;
+// Total des ventes qui passent par le tiroir-caisse (hors Glovo)
+function ventesCaisseJour(ds){return getVentesForDate(ds).filter(v=>!v.glovo).reduce((s,v)=>s+v.qty*v.prixUnit,0)-remisesBonsJour(ds)+encaissementsPartJour(ds);}
+function glovoStatsJour(ds){
+  const vs=getVentesForDate(ds).filter(v=>v.glovo);
+  const byProd={};const cmd=new Set();let brut=0,net=0,units=0;
   vs.forEach(v=>{
-    units+=v.qty;
-    const b=v.qty*v.prixUnit,n=b*(100-GLOVO_COMMISSION)/100;brut+=b;net+=n;
-    const esp=v.glovoPaiement==='especes';
-    if(esp)especes+=b;
-    if(!cmd[v.date])cmd[v.date]='virement';
-    if(esp)cmd[v.date]='especes';
-    const r=DB.recettes.find(x=>x.id===v.recetteId);
-    const c=r?calcCoutMatiere(r,false,monthKey(new Date(v.date)))*v.qty:0;coutMat+=c;
-    if(!byProd[v.recetteNom])byProd[v.recetteNom]={qty:0,brut:0,net:0,coutMat:0};
-    const bp=byProd[v.recetteNom];bp.qty+=v.qty;bp.brut+=b;bp.net+=n;bp.coutMat+=c;
+    cmd.add(v.date);units+=v.qty;
+    const b=v.qty*(v.prixGlovo||0),n=v.qty*v.prixUnit;brut+=b;net+=n;
+    if(!byProd[v.recetteNom])byProd[v.recetteNom]={qty:0,brut:0,net:0};
+    byProd[v.recetteNom].qty+=v.qty;byProd[v.recetteNom].brut+=b;byProd[v.recetteNom].net+=n;
   });
-  const modes=Object.values(cmd);
-  const brutEsp=vs.filter(v=>v.glovoPaiement==='especes').reduce((s,v)=>s+v.qty*v.prixUnit,0);
-  return{nb:modes.length,nbEspeces:modes.filter(m=>m==='especes').length,nbVirement:modes.filter(m=>m!=='especes').length,
-    units,brut,net,commission:brut-net,especes,brutVirement:brut-brutEsp,coutMat,marge:net-coutMat,byProd};
+  return{nb:cmd.size,units,brut,net,commission:brut-net,byProd};
 }
-function glovoStatsJour(ds){return glovoStats(d=>d===ds);}
 function glovoCardHtml(ds){
   const g=glovoStatsJour(ds);
   if(g.nb===0)return '';
   return `<div class="card" style="margin-bottom:6px;border:1px solid #00A082;"><div class="card-body">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
       <span style="font-size:13px;font-weight:700;color:#00A082;">🛵 Glovo · ${g.nb} commande${g.nb>1?'s':''}</span>
-      <span class="badge badge-green">${fmtDH(g.brut)}</span>
+      <span class="badge badge-green">Net ${fmtDH(g.net)}</span>
     </div>
-    <div style="font-size:11px;margin-bottom:6px;"><span style="color:var(--green);font-weight:600;">💵 Espèces en caisse : ${fmtDH(g.especes)}</span> (${g.nbEspeces}) · <span style="color:var(--blue);font-weight:600;">🏦 Virement : ${fmtDH(g.brutVirement)}</span> (${g.nbVirement})</div>
-    ${Object.entries(g.byProd).sort((a,b)=>a[0]>b[0]?1:-1).map(([nom,d])=>`<div class="list-item"><div><div class="list-name">${nom}</div><div class="list-sub">${fmtDH(d.brut)}</div></div><span style="font-weight:600;">×${d.qty}</span></div>`).join('')}
+    <div style="font-size:11px;color:var(--text3);margin-bottom:6px;">Brut ${fmtDH(g.brut)} − commission ${GLOVO_COMMISSION}% ${fmtDH(g.commission)} · hors tiroir-caisse</div>
+    ${Object.entries(g.byProd).sort((a,b)=>a[0]>b[0]?1:-1).map(([nom,d])=>`<div class="list-item"><div><div class="list-name">${nom}</div><div class="list-sub">Glovo ${fmtDH(d.brut)} → net ${fmtDH(d.net)}</div></div><span style="font-weight:600;">×${d.qty}</span></div>`).join('')}
   </div></div>`;
 }
 
@@ -2448,7 +2410,7 @@ function buildVenteForm(){
   const now=new Date();
   document.getElementById('vente-date-label').textContent=now.toLocaleDateString('fr-FR',{weekday:'long',day:'2-digit',month:'long',year:'numeric'});
   posCart=[];
-  posBonRemises=0;posBonsCafe=[];posTpe=false;posGlovoPending=null;posGlovoPaiement='virement';
+  posBonRemises=0;posBonsCafe=[];posTpe=false;posGlovoPending=null;
   posCurrentCat=null;
   const t=document.getElementById('vente-title');
   if(t){t.textContent=isGlovo()?'🛵 Vente Glovo':'🛒 Saisie des ventes';t.style.color=isGlovo()?'#00A082':'';}
@@ -2948,8 +2910,9 @@ window.posGlovoUpdateCalc=function(){
   const el=document.getElementById('glovo-calc');if(!el)return;
   const brut=parseFloat(document.getElementById('glovo-prix-input')?.value)||0;
   const net=glovoNet(brut);
-  el.innerHTML=`<div style="display:flex;justify-content:space-between;"><span>Prix Glovo (compté dans le CA)</span><strong>${fmtDH(brut)}</strong></div>
-    <div style="display:flex;justify-content:space-between;color:var(--text3);font-size:12px;"><span>Commission Glovo ${GLOVO_COMMISSION}% (charge, onglet Analyse)</span><span>${fmtDH(brut-net)}</span></div>`;
+  el.innerHTML=`<div style="display:flex;justify-content:space-between;"><span>Prix Glovo</span><strong>${fmtDH(brut)}</strong></div>
+    <div style="display:flex;justify-content:space-between;color:var(--danger);"><span>Commission Glovo ${GLOVO_COMMISSION}%</span><strong>−${fmtDH(brut-net)}</strong></div>
+    <div style="display:flex;justify-content:space-between;border-top:0.5px solid #00A082;margin-top:4px;padding-top:4px;color:#00A082;font-size:15px;"><span>Net pour Bubblily</span><strong>${fmtDH(net)}</strong></div>`;
 };
 window.posGlovoCancel=function(){
   posGlovoPending=null;
@@ -2964,20 +2927,19 @@ window.posGlovoConfirm=function(){
   const existing=posCart.find(i=>i.cartKey===cartKey);
   if(existing)existing.qty++;
   else posCart.push({
-    recetteId:p.product.id,recetteNom:p.product.nom,prixBase:p.product.prix,prixUnit:brut,image:p.product.image||'',
+    recetteId:p.product.id,recetteNom:p.product.nom,prixBase:p.product.prix,prixUnit:net,image:p.product.image||'',
     supplements:p.supplements.map(s=>({id:s.id,nom:s.nom,prix:s.prix})),
     toppings:p.toppings.map(t=>({id:t.id,nom:t.nom,prix:t.prix})),
     glovo:true,prixGlovo:brut,commissionGlovo:Math.round((brut-net)*100)/100,glovoKey:p.key,
     qty:1,cartKey
   });
-  toast(`✅ ${p.product.nom} — Glovo ${fmtDH(brut)}`);
+  toast(`✅ ${p.product.nom} — Glovo ${fmtDH(brut)} → net ${fmtDH(net)}`);
   posGlovoPending=null;
   posRenderProducts(posCurrentCat);
   posUpdateCartBar();
 };
 
 function posGrossTotal(){return posCart.reduce((s,i)=>s+i.qty*i.prixUnit,0);}
-window.posSetGlovoPaiement=function(m){posGlovoPaiement=m;posUpdateCartBar();};
 function posGlovoBrutTotal(){return posCart.reduce((s,i)=>s+i.qty*(i.prixGlovo||0),0);}
 function posRemiseTotal(){return posBonRemises*bonsCfg().remise+posBonsCafe.reduce((s,b)=>s+b.qty*b.prix,0);}
 function posNetTotal(){return posGrossTotal()-posRemiseTotal();}
@@ -2993,14 +2955,7 @@ function posUpdateCartBar(){
     bar.innerHTML='<div style="text-align:center;color:var(--text3);font-size:12px;padding:4px 0;">Panier vide — sélectionne un produit</div>';
   } else if(isGlovo()){
     const brut=posGlovoBrutTotal();
-    const esp=posGlovoPaiement==='especes';
-    const pillCss=(on,col,bg)=>`flex:1;font-size:12px;font-weight:600;padding:7px 4px;border-radius:var(--radius-sm);cursor:pointer;border:1px solid ${on?col:'var(--border)'};background:${on?bg:'var(--surface2)'};color:${on?col:'var(--text3)'};`;
-    bar.innerHTML=`<div style="font-size:12px;color:#00A082;font-weight:600;margin-bottom:6px;text-align:center;">🛵 Commande Glovo : ${fmtDH(brut)}</div>
-    <div style="display:flex;gap:6px;margin-bottom:6px;">
-      <button style="${pillCss(!esp,'var(--blue)','var(--blue-light)')}" onclick="posSetGlovoPaiement('virement')">🏦 Payé par virement</button>
-      <button style="${pillCss(esp,'var(--green)','var(--green-light)')}" onclick="posSetGlovoPaiement('especes')">💵 Payé en espèces</button>
-    </div>
-    <div style="font-size:11px;color:var(--text3);text-align:center;margin-bottom:6px;">${esp?'Le montant entre dans le tiroir-caisse':'Hors tiroir : déduit à la fermeture, comme le TPE'}</div>
+    bar.innerHTML=`<div style="font-size:12px;color:#00A082;font-weight:600;margin-bottom:6px;text-align:center;">🛵 Glovo ${fmtDH(brut)} − ${GLOVO_COMMISSION}% (${fmtDH(brut-totalPrice)}) = net ${fmtDH(totalPrice)}</div>
     <div style="display:flex;gap:8px;">
       <button class="btn btn-secondary" style="flex:1;font-size:13px;" onclick="posShowCart()">🛒 ${totalItems} article${totalItems>1?'s':''} — ${fmtDH(brut)}</button>
       <button class="btn btn-primary" style="flex:1;font-size:13px;background:#00A082;border-color:#00A082;" onclick="saveVente()">✅ Valider Glovo</button>
@@ -3062,7 +3017,7 @@ window.posShowCart=function(){
         ${(item.supplements||[]).map(s=>`<div style="font-size:11px;color:var(--amber);">➕ ${s.nom}</div>`).join('')}
         ${(item.toppings||[]).map(t=>`<div style="font-size:11px;color:var(--blue);">🧂 ${t.nom}</div>`).join('')}
         ${item.glovo
-          ?`<div style="font-size:12px;color:var(--text3);">🛵 ${fmtDH(item.prixGlovo)} × ${item.qty} = <strong>${fmtDH(item.qty*item.prixGlovo)}</strong></div>`
+          ?`<div style="font-size:12px;color:var(--text3);">🛵 ${fmtDH(item.prixGlovo)} × ${item.qty} = <strong>${fmtDH(item.qty*item.prixGlovo)}</strong></div><div style="font-size:11px;color:#00A082;">Net après ${GLOVO_COMMISSION}% : ${fmtDH(item.qty*item.prixUnit)}</div>`
           :`<div style="font-size:12px;color:var(--text3);">${fmtDH(item.prixUnit)} × ${item.qty} = <strong>${fmtDH(item.qty*item.prixUnit)}</strong></div>`}
       </div>
       <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
@@ -3093,8 +3048,9 @@ window.posShowCart=function(){
     document.getElementById('pos-content').innerHTML=`
       ${itemsHtml}
       <div style="padding-top:12px;border-top:1px solid var(--border);font-size:13px;">
-        <div style="display:flex;justify-content:space-between;font-size:15px;font-weight:700;color:#00A082;"><span>Total Glovo</span><span>${fmtDH(brut)}</span></div>
-        <div style="font-size:11px;color:var(--text3);margin-top:2px;">Commission ${GLOVO_COMMISSION}% (${fmtDH(brut*GLOVO_COMMISSION/100)}) comptée en charge dans Analyse</div>
+        <div style="display:flex;justify-content:space-between;"><span>Total Glovo</span><strong>${fmtDH(brut)}</strong></div>
+        <div style="display:flex;justify-content:space-between;color:var(--danger);"><span>Commission ${GLOVO_COMMISSION}%</span><strong>−${fmtDH(brut-total)}</strong></div>
+        <div style="display:flex;justify-content:space-between;font-size:15px;font-weight:700;color:#00A082;margin-top:4px;"><span>Net Bubblily</span><span>${fmtDH(total)}</span></div>
       </div>`;
     return;
   }
@@ -3267,8 +3223,6 @@ window.saveVente=async function(){
   if(posNetTotal()<0){toast('❌ Réduction supérieure au total');return;}
   const tpeFlagAtSave=posTpe;
   const now=new Date();let total=0;const entries=[];
-  const glovoBrutCart=posGlovoBrutTotal();
-  const glovoEspTotal=isGlovo()&&posGlovoPaiement==='especes'?glovoBrutCart:0;
   for(const item of posCart){
     const entry={
       recetteId:item.recetteId,recetteNom:item.recetteNom,qty:item.qty,
@@ -3281,7 +3235,6 @@ window.saveVente=async function(){
       entry.prixGlovo=item.prixGlovo;
       entry.commissionGlovo=item.commissionGlovo;
       entry.glovoKey=item.glovoKey;
-      entry.glovoPaiement=posGlovoPaiement;
     }
     if(item.comboId){
       entry.comboId=item.comboId;
@@ -3314,12 +3267,12 @@ window.saveVente=async function(){
   }
   const glovoSave=isGlovo();
   const brutGlovo=glovoSave?entries.reduce((s,e)=>s+e.qty*(e.prixGlovo||0),0):0;
-  await pushToFirebase('historique',{type:'vente',date:now.toISOString(),entries,total,...(glovoSave?{glovo:true,totalGlovo:brutGlovo,commissionGlovo:Math.round(brutGlovo*GLOVO_COMMISSION)/100,glovoPaiement:posGlovoPaiement,glovoEspeces:glovoEspTotal}:{})});
-  posCart=[];posBonRemises=0;posBonsCafe=[];posTpe=false;posGlovoPending=null;posGlovoPaiement='virement';
+  await pushToFirebase('historique',{type:'vente',date:now.toISOString(),entries,total,...(glovoSave?{glovo:true,totalGlovo:brutGlovo,commissionGlovo:Math.round((brutGlovo-total)*100)/100}:{})});
+  posCart=[];posBonRemises=0;posBonsCafe=[];posTpe=false;posGlovoPending=null;
   closeModal('modal-vente');
   if(glovoSave){
     const nb=entries.reduce((s,e)=>s+e.qty,0);
-    toast(`🛵 Glovo : ${nb} article${nb>1?'s':''} — ${fmtDH(brutGlovo)}${glovoEspTotal>0?' · 💵 espèces':' · 🏦 virement'}`);
+    toast(`🛵 Glovo : ${nb} article${nb>1?'s':''} — ${fmtDH(brutGlovo)} → net ${fmtDH(total)}`);
     return;
   }
   const tpeUsed=entries.length>0&&tpeFlagAtSave;
@@ -3394,15 +3347,12 @@ function buildCorrectionList(){
   const glovoCmds={};
   ventesAujourd.forEach(v=>{if(!v.glovo)return;(glovoCmds[v.date]=glovoCmds[v.date]||[]).push(v);});
   const glovoHtml=Object.entries(glovoCmds).sort((a,b)=>b[0].localeCompare(a[0])).map(([date,vs])=>{
-    const brut=vs.reduce((s,v)=>s+v.qty*v.prixUnit,0);
+    const brut=vs.reduce((s,v)=>s+v.qty*(v.prixGlovo||0),0),net=vs.reduce((s,v)=>s+v.qty*v.prixUnit,0);
     const time=new Date(date).toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'});
     return `<div class="card" style="margin-bottom:8px;border:1px solid #00A082;"><div class="card-body">
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
-        <div><div class="list-name" style="color:#00A082;">🛵 Glovo · ${time}</div><div class="list-sub">${fmtDH(brut)}</div></div>
-        <div style="display:flex;gap:6px;">
-          <button class="btn btn-sm btn-secondary" onclick="toggleGlovoPaiement('${date}')">${vs.some(v=>v.glovoPaiement==='especes')?'💵 Espèces':'🏦 Virement'}</button>
-          <button class="btn btn-sm btn-danger" onclick="deleteGlovoCommande('${date}')">Supprimer</button>
-        </div>
+        <div><div class="list-name" style="color:#00A082;">🛵 Glovo · ${time}</div><div class="list-sub">${fmtDH(brut)} → net ${fmtDH(net)}</div></div>
+        <button class="btn btn-sm btn-danger" onclick="deleteGlovoCommande('${date}')">Supprimer</button>
       </div>
       <div style="font-size:11px;color:var(--text2);">${vs.map(v=>`${v.recetteNom} ×${v.qty} (${fmtDH(v.prixGlovo||0)})`).join(' · ')}</div>
     </div></div>`;
@@ -3463,22 +3413,6 @@ window.deleteVenteProd=async function(nom){
   });
   for(const k of keys){await remove(ref(db,'stockapp/ventes/'+k));}
   toast(`🗑️ ${nom} supprimé`);buildCorrectionList();
-};
-
-// Basculer le mode de paiement d'une commande Glovo (espèces ↔ virement)
-window.toggleGlovoPaiement=async function(date){
-  const snap=await get(ref(db,'stockapp/ventes'));
-  if(!snap.exists())return;
-  const all=snap.val();
-  const keys=Object.keys(all).filter(k=>all[k].glovo&&all[k].date===date);
-  if(keys.length===0){toast('❌ Commande introuvable');return;}
-  const toEsp=!keys.some(k=>all[k].glovoPaiement==='especes');
-  for(const k of keys){
-    const v=all[k];
-    await update(ref(db,'stockapp/ventes/'+k),{glovoPaiement:toEsp?'especes':'virement',glovoEspeces:null});
-  }
-  toast(toEsp?'💵 Commande Glovo payée en espèces':'🏦 Commande Glovo payée par virement');
-  if(document.getElementById('modal-correction')?.classList.contains('open'))buildCorrectionList();
 };
 
 // Supprimer une commande Glovo complète (toutes les lignes validées ensemble)
@@ -3622,7 +3556,7 @@ function _renderHistEntryCard(h,opts){
           <div style="font-size:11px;color:var(--text3);">${summary}</div>
         </div>
         <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
-          ${isGlovoH?(()=>{const e=DB.ventes.some(v=>v.date===h.date&&v.glovo&&v.glovoPaiement==='especes');return `<button onclick="event.stopPropagation();toggleGlovoPaiement('${h.date}')" title="Basculer espèces / virement" style="border:0.5px solid ${e?'var(--green)':'var(--blue)'};background:${e?'var(--green-light)':'var(--blue-light)'};color:${e?'var(--green)':'var(--blue)'};border-radius:6px;font-size:11px;font-weight:600;padding:3px 7px;cursor:pointer;">${e?'💵 Espèces':'🏦 Virement'}</button>`;})():`<button onclick="event.stopPropagation();toggleVenteTpe('${h.date}')" title="Basculer TPE" style="border:0.5px solid ${isTpe?'var(--blue)':'var(--border)'};background:${isTpe?'var(--blue-light)':'var(--surface2)'};color:${isTpe?'var(--blue)':'var(--text3)'};border-radius:6px;font-size:11px;font-weight:600;padding:3px 7px;cursor:pointer;">💳${isTpe?' TPE':''}</button>`}
+          ${isGlovoH?`<span style="font-size:10px;color:var(--text3);">Glovo ${fmtDH(h.totalGlovo||0)}</span>`:`<button onclick="event.stopPropagation();toggleVenteTpe('${h.date}')" title="Basculer TPE" style="border:0.5px solid ${isTpe?'var(--blue)':'var(--border)'};background:${isTpe?'var(--blue-light)':'var(--surface2)'};color:${isTpe?'var(--blue)':'var(--text3)'};border-radius:6px;font-size:11px;font-weight:600;padding:3px 7px;cursor:pointer;">💳${isTpe?' TPE':''}</button>`}
           <span class="badge badge-green">${fmtDH(h.total||0)}</span>
           <span style="font-size:14px;color:var(--text3);">${isOpen?'⌄':'›'}</span>
         </div>
@@ -3895,7 +3829,6 @@ function _getFournisseursSuggestions() {
 
 // Met à jour uniquement les totaux (sans reconstruire les inputs — évite la perte de focus)
 function fermetureTpeVal(){return Math.max(0,parseFloat(document.getElementById('fermeture-tpe')?.value)||0);}
-function fermetureGlovoVal(){return Math.max(0,parseFloat(document.getElementById('fermeture-glovo')?.value)||0);}
 window._updateFermetureTotaux = function _updateFermetureTotaux() {
   const totalAchats = fermetureAchats.reduce((s, a) => s + (parseFloat(a.montant) || 0), 0);
   const tpe = fermetureTpeVal();
@@ -3908,10 +3841,10 @@ window._updateFermetureTotaux = function _updateFermetureTotaux() {
   } else {
     totEl.style.display = 'none';
   }
-  if (totalAchats > 0 || tpe > 0 || fermetureGlovoVal() > 0) {
+  if (totalAchats > 0 || tpe > 0) {
     const fondInitial = _getFondInitial();
     const totalVentes = ventesCaisseJour(fmtDate(new Date()));
-    const ajuste = fondInitial + totalVentes - totalAchats - tpe - fermetureGlovoVal();
+    const ajuste = fondInitial + totalVentes - totalAchats - tpe;
     ajusteBox.style.display = 'block';
     document.getElementById('fermeture-ajuste-val').textContent = fmtDH(ajuste);
   } else {
@@ -3968,7 +3901,7 @@ window.fermetureRemoveAchat = function(idx) {
 window.openModal_fermeture_setup = function() {
   const now = new Date();
   const todayStr = fmtDate(now);
-  const ventesJour = getVentesForDate(todayStr);
+  const ventesJour = getVentesForDate(todayStr).filter(v => !v.glovo);
   const totalVentes = ventesCaisseJour(todayStr);
   const nbArticles = ventesJour.reduce((s, v) => s + v.qty, 0);
   const fondInitial = _getFondInitial();
@@ -3979,15 +3912,6 @@ window.openModal_fermeture_setup = function() {
     ' — ' + now.toLocaleTimeString('fr-FR', {hour:'2-digit', minute:'2-digit'});
   document.getElementById('fermeture-fond-initial').textContent = fmtDH(fondInitial);
   document.getElementById('fermeture-ventes-jour').textContent = fmtDH(totalVentes);
-  const gJ = glovoStatsJour(todayStr);
-  document.getElementById('fermeture-glovo-esp').textContent = gJ.nb > 0
-    ? `dont 🛵 Glovo ${fmtDH(gJ.brut)} (espèces ${fmtDH(gJ.especes)} · virement ${fmtDH(gJ.brutVirement)})`
-    : '';
-  const gVir = glovoVirementJour(todayStr);
-  document.getElementById('fermeture-glovo').value = gVir > 0 ? gVir.toFixed(2) : '';
-  document.getElementById('fermeture-glovo-hint').textContent = gVir > 0
-    ? `Pré-rempli : ${gJ.nbVirement} commande(s) Glovo payée(s) par virement aujourd'hui. Ce montant n'est pas dans le tiroir : il est retiré du théorique.`
-    : 'Aucune commande Glovo par virement aujourd\'hui.';
   document.getElementById('fermeture-total-theorique').textContent = fmtDH(totalTheorique);
   document.getElementById('fermeture-nb-ventes').textContent =
     nbArticles > 0
@@ -4023,7 +3947,7 @@ window.updateFermetureEcart = function() {
   const totalVentes = ventesCaisseJour(fmtDate(new Date()));
   const totalTheorique = fondInitial + totalVentes;
   const totalAchats = fermetureAchats.reduce((s, a) => s + (parseFloat(a.montant) || 0), 0);
-  const theoriqueAjuste = totalTheorique - totalAchats - fermetureTpeVal() - fermetureGlovoVal();
+  const theoriqueAjuste = totalTheorique - totalAchats - fermetureTpeVal();
 
   const montantVal = document.getElementById('fermeture-montant').value;
   const box = document.getElementById('fermeture-ecart-box');
@@ -4035,7 +3959,7 @@ window.updateFermetureEcart = function() {
     box.style.background = '';
     ecartEl.textContent = '—';
     ecartEl.style.color = 'var(--text2)';
-    hintEl.textContent = (totalAchats > 0 || fermetureTpeVal() > 0 || fermetureGlovoVal() > 0)
+    hintEl.textContent = (totalAchats > 0 || fermetureTpeVal() > 0)
       ? `Théorique ajusté : ${fmtDH(theoriqueAjuste)} — Saisissez le montant compté`
       : 'Saisissez le montant compté pour calculer l\'écart';
     return;
@@ -4075,13 +3999,13 @@ window.saveFermeture = async function() {
   const note = document.getElementById('fermeture-note').value.trim();
   const now = new Date();
   const todayStr = fmtDate(now);
-  const ventesJour = getVentesForDate(todayStr);
+  const ventesJour = getVentesForDate(todayStr).filter(v => !v.glovo);
   const totalVentes = ventesCaisseJour(todayStr);
   const fondInitial = _getFondInitial();
   const totalTheorique = fondInitial + totalVentes;
   const achatsValides = fermetureAchats.filter(a => parseFloat(a.montant) > 0);
   const totalAchats = achatsValides.reduce((s, a) => s + (parseFloat(a.montant) || 0), 0);
-  const theoriqueAjuste = totalTheorique - totalAchats - fermetureTpeVal() - fermetureGlovoVal();
+  const theoriqueAjuste = totalTheorique - totalAchats - fermetureTpeVal();
   const ecart = montant - theoriqueAjuste;
 
   await pushToFirebase('fermetures', {
@@ -4092,7 +4016,6 @@ window.saveFermeture = async function() {
     achats: achatsValides.map(a => ({ fournisseur: a.fournisseur || '', montant: parseFloat(a.montant) || 0 })),
     totalAchats,
     tpe: fermetureTpeVal(),
-    glovoVirement: fermetureGlovoVal(),
     theoriqueAjuste,
     montantCompte: montant,
     ecart,
@@ -4115,7 +4038,7 @@ function tpeStatsFor(pred){
   const vals=Object.values(tx);
   const montant=vals.reduce((a,b)=>a+b,0);
   let net=0;
-  DB.ventes.forEach(v=>{if(!pred(fmtDate(new Date(v.date))))return;if(v.glovo&&v.glovoPaiement!=='especes')return;net+=v.qty*v.prixUnit;});
+  DB.ventes.forEach(v=>{if(v.glovo)return;if(pred(fmtDate(new Date(v.date))))net+=v.qty*v.prixUnit;});
   DB.bons.forEach(b=>{if(pred(fmtDate(new Date(b.date))))net-=b.qty*(b.remiseUnit||0);});
   return{montant,nb:vals.length,net,especes:net-montant};
 }
@@ -4141,24 +4064,6 @@ function tpeBlockHTML(pred){
     </div>
     ${(DB.tpeCommission||0)>0?`<div style="font-size:12px;color:var(--text2);margin:-4px 0 10px;display:flex;justify-content:space-between;background:var(--surface2);border-radius:8px;padding:8px 10px;"><span>Frais bancaires TPE (${DB.tpeCommission} %)</span><strong style="color:var(--danger);">−${fmtDH(t.montant*DB.tpeCommission/100)}</strong></div>`:''}
     ${t.nb===0?'<div style="font-size:11px;color:var(--text3);margin:-4px 0 10px;">Aucun paiement TPE sur cette période. Cochez « 💳 Paiement par carte » en caisse, ou dans l\'historique caisse.</div>':''}`;
-}
-// Bloc Glovo des analyses : brut, commission, net, espèces/virement et marge
-function glovoBlockHTML(pred,isMaitre){
-  const g=glovoStats(pred);
-  if(g.nb===0)return '';
-  const prods=Object.entries(g.byProd).sort((a,b)=>b[1].qty-a[1].qty);
-  return `<div class="section-title" style="color:#00A082;">🛵 Glovo</div>
-    <div class="kpi-grid">
-      <div class="kpi-card"><div class="kpi-label">CA Glovo</div><div class="kpi-value">${g.brut.toFixed(0)}</div><div class="kpi-sub">DH · ${g.nb} commande${g.nb>1?'s':''}</div></div>
-      <div class="kpi-card"><div class="kpi-label">Commission ${GLOVO_COMMISSION}%</div><div class="kpi-value" style="color:var(--danger);">−${g.commission.toFixed(0)}</div><div class="kpi-sub">DH</div></div>
-      <div class="kpi-card"><div class="kpi-label">Net après commission</div><div class="kpi-value" style="color:#00A082;">${g.net.toFixed(0)}</div><div class="kpi-sub">DH · ${g.units} unité${g.units>1?'s':''}</div></div>
-      ${isMaitre?`<div class="kpi-card"><div class="kpi-label">Marge Glovo après commission</div><div class="kpi-value" style="color:${g.marge>=0?'var(--accent)':'var(--danger)'};">${g.marge.toFixed(0)}</div><div class="kpi-sub">DH — ${g.net>0?(g.marge/g.net*100).toFixed(0):'0'}% du net</div></div>`:`<div class="kpi-card"><div class="kpi-label">Panier moyen</div><div class="kpi-value">${(g.brut/g.nb).toFixed(0)}</div><div class="kpi-sub">DH brut</div></div>`}
-    </div>
-    <div style="font-size:12px;color:var(--text2);margin:-4px 0 8px;display:flex;justify-content:space-between;background:var(--surface2);border-radius:8px;padding:8px 10px;">
-      <span>💵 Espèces : <strong style="color:var(--green);">${fmtDH(g.especes)}</strong> (${g.nbEspeces})</span>
-      <span>🏦 Virement : <strong style="color:var(--blue);">${fmtDH(g.brutVirement)}</strong> (${g.nbVirement})</span>
-    </div>
-    <div class="card" style="margin-bottom:10px;"><div class="card-body">${prods.map(([nom,d])=>`<div class="list-item"><div><div class="list-name">${nom}</div><div class="list-sub">CA ${fmtDH(d.brut)} · après commission ${fmtDH(d.net)}${isMaitre?` · marge ${fmtDH(d.net-d.coutMat)}`:''}</div></div><span style="font-weight:600;">×${d.qty}</span></div>`).join('')}</div></div>`;
 }
 // Bascule TPE sur une vente déjà enregistrée (correction d'une erreur)
 window.toggleVenteTpe=async function(date){
@@ -4529,16 +4434,15 @@ function calcPeriode(dateDebut, dateFin){
   var chargesFixes=calcChargesFixesPeriode(dateDebut,dateFin);
   var chargesVar=calcChargesVarPeriode(dateDebut,dateFin);
   var fraisTpeP=fraisTpe(function(ds){return ds>=d1&&ds<=d2;});
-  var fraisGlovoP=fraisGlovo(function(ds){return ds>=d1&&ds<=d2;});
-  var margeNette=margeBrute-chargesFixes-chargesVar-fraisTpeP-fraisGlovoP;
-  var margeNetteAvecPerte=margeBruteAvecPerte-chargesFixes-chargesVar-fraisTpeP-fraisGlovoP;
+  var margeNette=margeBrute-chargesFixes-chargesVar-fraisTpeP;
+  var margeNetteAvecPerte=margeBruteAvecPerte-chargesFixes-chargesVar-fraisTpeP;
   var jours=new Set(ventesP.map(function(v){return fmtDate(new Date(v.date));})).size;
   var byProd={};
   ventesP.forEach(function(v){ if(v.isComboWrapper||v.isComboComponent)return; byProd[v.recetteNom]=(byProd[v.recetteNom]||0)+v.qty; });
   var topProds=Object.entries(byProd).sort(function(a,b){return b[1]-a[1];});
   return { ca:ca, units:units, coutMat:coutMat, coutMatAvecPerte:coutMatAvecPerte,
     margeBrute:margeBrute, margeBruteAvecPerte:margeBruteAvecPerte,
-    chargesFixes:chargesFixes, chargesVar:chargesVar, fraisTpe:fraisTpeP, fraisGlovo:fraisGlovoP,
+    chargesFixes:chargesFixes, chargesVar:chargesVar, fraisTpe:fraisTpeP,
     margeNette:margeNette, margeNetteAvecPerte:margeNetteAvecPerte,
     jours:jours, topProds:topProds, tauxPerte:taux,
     pctBrute:ca>0?(margeBrute/ca*100):0, pctNette:ca>0?(margeNette/ca*100):0,
@@ -5054,10 +4958,9 @@ function calcMargeNeteMois(mk){
   const totalAchats=getTotalAchatsMois(mk);
   const margeBrute=caMonth-coutMat;
   const fraisTpeM=fraisTpe(ds=>ds.slice(0,7)===mk);
-  const fraisGlovoM=fraisGlovo(ds=>ds.slice(0,7)===mk);
-  const margeNette=caMonth-coutMat-chargesFixes-chargesVar-fraisTpeM-fraisGlovoM;
-  const margeNetteAvecPerte=caMonth-coutMatAvecPerte-chargesFixes-chargesVar-fraisTpeM-fraisGlovoM;
-  return{ca:caMonth,coutMat,coutMatAvecPerte,chargesFixes,chargesVar,fraisTpe:fraisTpeM,fraisGlovo:fraisGlovoM,totalAchats,
+  const margeNette=caMonth-coutMat-chargesFixes-chargesVar-fraisTpeM;
+  const margeNetteAvecPerte=caMonth-coutMatAvecPerte-chargesFixes-chargesVar-fraisTpeM;
+  return{ca:caMonth,coutMat,coutMatAvecPerte,chargesFixes,chargesVar,fraisTpe:fraisTpeM,totalAchats,
     margeBrute,margeNette,margeNetteAvecPerte,taux};
 }
 
@@ -5103,8 +5006,7 @@ function renderKPI(){
   } else { totalChargesFixes=getChargesFixesTotales(); }
   const totalChargesVar=DB.chargesVariables.reduce((s,c)=>s+c.montant,0);
   const totalFraisTpe=fraisTpe(()=>true);
-  const totalFraisGlovo=fraisGlovo(()=>true);
-  const totalCharges=totalChargesFixes+totalChargesVar+totalFraisTpe+totalFraisGlovo;
+  const totalCharges=totalChargesFixes+totalChargesVar+totalFraisTpe;
   const margeNette=totalCA-totalCoutMat-totalCharges;
   const margeNetteAvecPerte=totalCA-totalCoutMatAvecPerte-totalCharges;
   const ecarts=hasSnapshot?mps.filter(name=>DB.stockPrev[name]!==undefined).map(name=>({name,prevVal:DB.stockPrev[name]||0,reelVal:DB.stock[name]||0,ecart:(DB.stock[name]||0)-(DB.stockPrev[name]||0),unit:DB.matieres[name]?.unit})):[];
@@ -5120,7 +5022,7 @@ function renderKPI(){
     chargesFixes:cfMois,chargesVar:cvMois,margeBrute:margeBruteMois,totalAchats:achatsMois,
     margeNetteAvecPerte:margeNetteAvecPerteMois,taux:tauxPerteMois}=calcMargeNeteMois(mk);
   const byProdMonth={};
-  DB.ventes.filter(v=>monthKey(new Date(v.date))===mk&&!v.isComboWrapper&&!v.isComboComponent&&!v.glovo).forEach(v=>{byProdMonth[v.recetteNom]=(byProdMonth[v.recetteNom]||0)+v.qty;});
+  DB.ventes.filter(v=>monthKey(new Date(v.date))===mk&&!v.isComboWrapper&&!v.isComboComponent).forEach(v=>{byProdMonth[v.recetteNom]=(byProdMonth[v.recetteNom]||0)+v.qty;});
 
   // ---- Label header ----
   const _kpiDailyLabel=(()=>{
@@ -5162,7 +5064,6 @@ function renderKPI(){
       <div class="kpi-card"><div class="kpi-label">Moy. / jour actif</div><div class="kpi-value">${jours>0?(totalCA/jours).toFixed(0):'—'}</div><div class="kpi-sub">DH</div></div>
     </div>
     ${tpeBlockHTML(()=>true)}
-    ${glovoBlockHTML(()=>true,isMaitre)}
     ${isMaitre?`
     <div class="section-title">Marges (total)</div>
     ${!dateLancementKPI?'<div class="alert alert-amber">⚠️ Définissez la date de lancement dans Finance → Amortissement pour un calcul exact des charges.</div>':''}
@@ -5199,10 +5100,6 @@ function renderKPI(){
         <span style="font-size:12px;">Frais bancaires TPE (${DB.tpeCommission} %)</span>
         <span style="font-weight:600;color:var(--amber);">${totalFraisTpe.toFixed(0)} DH</span>
       </div>`:''}
-      ${totalFraisGlovo>0?`<div style="display:flex;justify-content:space-between;padding:8px 0;border-top:0.5px solid var(--border);">
-        <span style="font-size:12px;">🛵 Commission Glovo (${GLOVO_COMMISSION} %)</span>
-        <span style="font-weight:600;color:var(--amber);">${totalFraisGlovo.toFixed(0)} DH</span>
-      </div>`:''}
     </div></div>`:''}
     ${hasCurve?`<div class="section-title">Évolution CA mensuel</div><div class="card"><div class="card-body" style="padding:12px;"><div class="pill-row" style="margin-bottom:8px;"><div class="pill ${chartPeriod===3?'active':''}" onclick="setChartPeriod(3)">3 mois</div><div class="pill ${chartPeriod===6?'active':''}" onclick="setChartPeriod(6)">6 mois</div><div class="pill ${chartPeriod===12?'active':''}" onclick="setChartPeriod(12)">12 mois</div></div><div style="height:180px;"><canvas id="ca-chart"></canvas></div></div></div>`:
     `<div class="card"><div class="card-body" style="text-align:center;padding:20px;"><div style="font-size:24px;margin-bottom:8px;">📈</div><div style="font-size:13px;font-weight:500;margin-bottom:4px;">Courbe disponible dès 3 mois</div><div style="font-size:12px;color:var(--text3);">${moisAvecData.length}/3 mois avec données</div><div class="progress-bar" style="margin-top:12px;"><div class="progress-fill" style="width:${Math.min(100,moisAvecData.length/3*100).toFixed(0)}%;background:var(--accent);"></div></div></div></div>`}
@@ -5225,7 +5122,6 @@ function renderKPI(){
       <div class="kpi-card"><div class="kpi-label">Moy. / jour actif</div><div class="kpi-value">${joursMonth>0?(caMonth/joursMonth).toFixed(0):'—'}</div><div class="kpi-sub">DH</div></div>
     </div>
     ${tpeBlockHTML(ds=>ds.slice(0,7)===mk)}
-    ${glovoBlockHTML(ds=>ds.slice(0,7)===mk,isMaitre)}
     ${isMaitre?`
     <div class="section-title">Marges — ${MOIS[kpiCalMonth]} ${kpiCalYear}</div>
     <div class="kpi-grid">
@@ -5277,7 +5173,7 @@ function renderKPI(){
   const ventesJour=DB.ventes.filter(v=>fmtDate(new Date(v.date))===selDayStr);
   const caJour=ventesJour.reduce((s,v)=>s+v.qty*v.prixUnit,0)+ajustBonsPeriode(selDayStr,selDayStr);
   const unitsJour=ventesJour.filter(v=>!v.isComboComponent).reduce((s,v)=>s+v.qty,0);
-  const byProdJour={};ventesJour.filter(v=>!v.isComboWrapper&&!v.isComboComponent&&!v.glovo).forEach(v=>{byProdJour[v.recetteNom]=(byProdJour[v.recetteNom]||0)+v.qty;});
+  const byProdJour={};ventesJour.filter(v=>!v.isComboWrapper&&!v.isComboComponent).forEach(v=>{byProdJour[v.recetteNom]=(byProdJour[v.recetteNom]||0)+v.qty;});
   const margeJour=calcMargeJour(selDayStr);
   const dayDateLabel=new Date(selDayStr+'T12:00:00').toLocaleDateString('fr-FR',{weekday:'long',day:'2-digit',month:'long',year:'numeric'});
   const htmlDaily=`
@@ -5300,7 +5196,6 @@ function renderKPI(){
       <div class="kpi-card"><div class="kpi-label">Produits différents</div><div class="kpi-value">${Object.keys(byProdJour).length}</div></div>
     </div>
     ${tpeBlockHTML(ds=>ds===selDayStr)}
-    ${glovoBlockHTML(ds=>ds===selDayStr,isMaitre)}
     ${isMaitre?`
     <div class="section-title">Marges — ${dayDateLabel}</div>
     <div class="kpi-grid">
