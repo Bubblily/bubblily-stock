@@ -570,7 +570,7 @@ body{font-family:-apple-system,'SF Pro Text','Helvetica Neue',sans-serif;backgro
   <div class="modal pos-modal">
     <div class="modal-handle"></div>
     <div style="display:flex;align-items:center;justify-content:space-between;flex-shrink:0;margin-bottom:4px;">
-      <div class="card-title">🛒 Saisie des ventes</div>
+      <div class="card-title" id="vente-title">🛒 Saisie des ventes</div>
       <button style="background:none;border:none;font-size:20px;color:var(--text3);cursor:pointer;padding:0 4px;" onclick="closeModal('modal-vente')">✕</button>
     </div>
     <div style="font-size:12px;color:var(--text3);margin-bottom:10px;flex-shrink:0;" id="vente-date-label"></div>
@@ -2362,6 +2362,42 @@ let posBonRemises=0; // bons de réduction Nta Chef (−valeur du bon) du panier
 let posTpe=false;    // la vente en cours est payée par carte (TPE)
 let posBonsCafe=[];  // bons café offert : [{recetteId,nom,prix,qty}] — remise = prix du café
 
+// ── Mode Glovo ─────────────────────────────────────────────
+// En mode Glovo, chaque article est saisi au prix Glovo (manuel) ; la commission Glovo
+// est déduite et seul le net est compté dans le CA. Ces ventes n'entrent pas dans le tiroir-caisse.
+const GLOVO_COMMISSION=24; // % prélevé par Glovo
+let posMode='normal';      // 'normal' | 'glovo'
+let posGlovoPending=null;  // {product,supplements,toppings} en attente de prix
+function glovoNet(brut){return Math.round(brut*(100-GLOVO_COMMISSION))/100;}
+function isGlovo(){return posMode==='glovo';}
+window.openVenteNormale=function(){posMode='normal';openModal('modal-vente');};
+window.openVenteGlovo=function(){posMode='glovo';openModal('modal-vente');};
+// Total des ventes qui passent par le tiroir-caisse (hors Glovo)
+function ventesCaisseJour(ds){return getVentesForDate(ds).filter(v=>!v.glovo).reduce((s,v)=>s+v.qty*v.prixUnit,0)-remisesBonsJour(ds)+encaissementsPartJour(ds);}
+function glovoStatsJour(ds){
+  const vs=getVentesForDate(ds).filter(v=>v.glovo);
+  const byProd={};const cmd=new Set();let brut=0,net=0,units=0;
+  vs.forEach(v=>{
+    cmd.add(v.date);units+=v.qty;
+    const b=v.qty*(v.prixGlovo||0),n=v.qty*v.prixUnit;brut+=b;net+=n;
+    if(!byProd[v.recetteNom])byProd[v.recetteNom]={qty:0,brut:0,net:0};
+    byProd[v.recetteNom].qty+=v.qty;byProd[v.recetteNom].brut+=b;byProd[v.recetteNom].net+=n;
+  });
+  return{nb:cmd.size,units,brut,net,commission:brut-net,byProd};
+}
+function glovoCardHtml(ds){
+  const g=glovoStatsJour(ds);
+  if(g.nb===0)return '';
+  return `<div class="card" style="margin-bottom:6px;border:1px solid #00A082;"><div class="card-body">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+      <span style="font-size:13px;font-weight:700;color:#00A082;">🛵 Glovo · ${g.nb} commande${g.nb>1?'s':''}</span>
+      <span class="badge badge-green">Net ${fmtDH(g.net)}</span>
+    </div>
+    <div style="font-size:11px;color:var(--text3);margin-bottom:6px;">Brut ${fmtDH(g.brut)} − commission ${GLOVO_COMMISSION}% ${fmtDH(g.commission)} · hors tiroir-caisse</div>
+    ${Object.entries(g.byProd).sort((a,b)=>a[0]>b[0]?1:-1).map(([nom,d])=>`<div class="list-item"><div><div class="list-name">${nom}</div><div class="list-sub">Glovo ${fmtDH(d.brut)} → net ${fmtDH(d.net)}</div></div><span style="font-weight:600;">×${d.qty}</span></div>`).join('')}
+  </div></div>`;
+}
+
 const POS_COLORS=[
   {bg:'var(--accent-light)',border:'var(--accent)',text:'var(--accent)'},
   {bg:'var(--blue-light)',border:'var(--blue)',text:'var(--blue)'},
@@ -2374,8 +2410,10 @@ function buildVenteForm(){
   const now=new Date();
   document.getElementById('vente-date-label').textContent=now.toLocaleDateString('fr-FR',{weekday:'long',day:'2-digit',month:'long',year:'numeric'});
   posCart=[];
-  posBonRemises=0;posBonsCafe=[];posTpe=false;
+  posBonRemises=0;posBonsCafe=[];posTpe=false;posGlovoPending=null;
   posCurrentCat=null;
+  const t=document.getElementById('vente-title');
+  if(t){t.textContent=isGlovo()?'🛵 Vente Glovo':'🛒 Saisie des ventes';t.style.color=isGlovo()?'#00A082':'';}
   posRenderCategories();
   posUpdateCartBar();
 }
@@ -2400,7 +2438,8 @@ function posRenderCategories(){
     <div class="pos-cat-name" style="color:var(--purple);">🎟️ Bons Nta Chef</div>
     <div class="pos-cat-count" style="color:var(--purple);">Café offert · −${bonsCfg().remise} DH</div>
   </div>`;
-  document.getElementById('pos-content').innerHTML=`<div class="pos-cat-grid">${comboCard}${bonCard}${
+  const glovoBanner=isGlovo()?`<div style="background:#E6F6F2;border:1px solid #00A082;color:#00A082;border-radius:var(--radius-sm);padding:8px 10px;font-size:12px;font-weight:600;margin-bottom:10px;">🛵 Mode Glovo — choisis l'article puis saisis son prix Glovo. Commission ${GLOVO_COMMISSION}% déduite automatiquement.</div>`:'';
+  document.getElementById('pos-content').innerHTML=`${glovoBanner}<div class="pos-cat-grid">${isGlovo()?'':comboCard+bonCard}${
     cats.map((cat,i)=>{
       const c=POS_COLORS[i%POS_COLORS.length];
       const count=produitsReg.filter(r=>(r.cat||'Sans catégorie')===cat).length;
@@ -2690,6 +2729,7 @@ window.posSelectProduct=function(id){
   } else if(r.toppingEligible){
     posRenderToppingsMulti(r);
   } else {
+    if(isGlovo()){posGlovoAskPrice(r,[],[]);return;}
     posAddItemToCartMulti(r,[],[]);
     toast(`✅ ${r.nom} ajouté`);
     posRenderProducts(posCurrentCat);
@@ -2798,6 +2838,11 @@ function posFinalizaMultiAdd(){
   if(!product)return;
   const selectedSupplements=multiSelectState.selectedSupplementIds.map(id=>DB.recettes.find(r=>r.id===id)).filter(Boolean);
   const selectedToppings=multiSelectState.selectedToppingIds.map(id=>DB.recettes.find(r=>r.id===id)).filter(Boolean);
+  if(isGlovo()){
+    multiSelectState={product:null,selectedSupplementIds:[],selectedToppingIds:[],step:null};
+    posGlovoAskPrice(product,selectedSupplements,selectedToppings);
+    return;
+  }
   posAddItemToCartMulti(product,selectedSupplements,selectedToppings);
   const parts=[product.nom];
   if(selectedSupplements.length>0)parts.push(selectedSupplements.map(s=>s.nom).join('+'));
@@ -2827,7 +2872,75 @@ function posAddItemToCartMulti(product,supplements,toppings){
   });
 }
 
+// ── Glovo : saisie manuelle du prix de l'article ────────────────────────────
+function glovoKeyOf(product,supplements,toppings){
+  return `${product.id}_S${supplements.map(s=>s.id).sort().join(',')}_T${toppings.map(t=>t.id).sort().join(',')}`;
+}
+// Dernier prix Glovo utilisé pour le même article (même suppléments/toppings), sinon pour le produit seul
+function glovoLastPrice(product,key){
+  for(let i=DB.ventes.length-1;i>=0;i--){const v=DB.ventes[i];if(v.glovo&&v.glovoKey===key&&v.prixGlovo)return v.prixGlovo;}
+  for(let i=DB.ventes.length-1;i>=0;i--){const v=DB.ventes[i];if(v.glovo&&v.recetteId===product.id&&v.prixGlovo)return v.prixGlovo;}
+  return '';
+}
+function posGlovoAskPrice(product,supplements,toppings){
+  const key=glovoKeyOf(product,supplements,toppings);
+  posGlovoPending={product,supplements,toppings,key};
+  const last=glovoLastPrice(product,key);
+  const esc=(posCurrentCat||'').replace(/\\/g,'\\\\').replace(/'/g,"\\'");
+  const extras=[...supplements.map(s=>'➕ '+s.nom),...toppings.map(t=>'🧂 '+t.nom)].join(' · ');
+  document.getElementById('pos-breadcrumb').innerHTML=`<button class="pos-back-btn" onclick="posGlovoCancel()">← ${posCurrentCat||'Catégories'}</button><span class="pos-step-label">🛵 Prix Glovo</span>`;
+  document.getElementById('pos-content').innerHTML=`
+    <div style="text-align:center;margin:6px 0 14px;">
+      ${product.image?`<img src="${product.image}" style="width:72px;height:72px;border-radius:12px;object-fit:cover;">`:'<div style="font-size:40px;line-height:1;">🍽</div>'}
+      <div style="font-size:16px;font-weight:700;margin-top:6px;">${product.nom}</div>
+      ${extras?`<div style="font-size:12px;color:var(--text3);margin-top:2px;">${extras}</div>`:''}
+      <div style="font-size:11px;color:var(--text3);margin-top:4px;">Prix caisse : ${fmtDH(product.prix+supplements.reduce((s,x)=>s+x.prix,0)+toppings.reduce((s,x)=>s+x.prix,0))}</div>
+    </div>
+    <div class="label">Prix Glovo (DH)</div>
+    <input class="input" id="glovo-prix-input" type="number" inputmode="decimal" step="0.5" min="0" value="${last}" placeholder="Ex : 35" oninput="posGlovoUpdateCalc()" onkeydown="if(event.key==='Enter')posGlovoConfirm()" style="font-size:20px;font-weight:700;text-align:right;">
+    <div id="glovo-calc" style="margin-top:10px;padding:10px 12px;border-radius:var(--radius-sm);background:#E6F6F2;border:1px solid #00A082;font-size:13px;"></div>
+    <div style="padding-top:12px;display:flex;gap:8px;margin-top:6px;">
+      <button class="btn btn-secondary" style="flex:1;" onclick="posGlovoCancel()">Annuler</button>
+      <button class="btn btn-primary" style="flex:1;background:#00A082;border-color:#00A082;" onclick="posGlovoConfirm()">✅ Ajouter au panier</button>
+    </div>`;
+  posGlovoUpdateCalc();
+  setTimeout(()=>{const el=document.getElementById('glovo-prix-input');if(el){el.focus();el.select();}},50);
+}
+window.posGlovoUpdateCalc=function(){
+  const el=document.getElementById('glovo-calc');if(!el)return;
+  const brut=parseFloat(document.getElementById('glovo-prix-input')?.value)||0;
+  const net=glovoNet(brut);
+  el.innerHTML=`<div style="display:flex;justify-content:space-between;"><span>Prix Glovo</span><strong>${fmtDH(brut)}</strong></div>
+    <div style="display:flex;justify-content:space-between;color:var(--danger);"><span>Commission Glovo ${GLOVO_COMMISSION}%</span><strong>−${fmtDH(brut-net)}</strong></div>
+    <div style="display:flex;justify-content:space-between;border-top:0.5px solid #00A082;margin-top:4px;padding-top:4px;color:#00A082;font-size:15px;"><span>Net pour Bubblily</span><strong>${fmtDH(net)}</strong></div>`;
+};
+window.posGlovoCancel=function(){
+  posGlovoPending=null;
+  if(posCurrentCat)posRenderProducts(posCurrentCat);else posRenderCategories();
+};
+window.posGlovoConfirm=function(){
+  const p=posGlovoPending;if(!p)return;
+  const brut=parseFloat(document.getElementById('glovo-prix-input')?.value);
+  if(!(brut>0)){toast('❌ Saisis le prix Glovo');return;}
+  const net=glovoNet(brut);
+  const cartKey=`glovo_${p.key}_${brut}`;
+  const existing=posCart.find(i=>i.cartKey===cartKey);
+  if(existing)existing.qty++;
+  else posCart.push({
+    recetteId:p.product.id,recetteNom:p.product.nom,prixBase:p.product.prix,prixUnit:net,image:p.product.image||'',
+    supplements:p.supplements.map(s=>({id:s.id,nom:s.nom,prix:s.prix})),
+    toppings:p.toppings.map(t=>({id:t.id,nom:t.nom,prix:t.prix})),
+    glovo:true,prixGlovo:brut,commissionGlovo:Math.round((brut-net)*100)/100,glovoKey:p.key,
+    qty:1,cartKey
+  });
+  toast(`✅ ${p.product.nom} — Glovo ${fmtDH(brut)} → net ${fmtDH(net)}`);
+  posGlovoPending=null;
+  posRenderProducts(posCurrentCat);
+  posUpdateCartBar();
+};
+
 function posGrossTotal(){return posCart.reduce((s,i)=>s+i.qty*i.prixUnit,0);}
+function posGlovoBrutTotal(){return posCart.reduce((s,i)=>s+i.qty*(i.prixGlovo||0),0);}
 function posRemiseTotal(){return posBonRemises*bonsCfg().remise+posBonsCafe.reduce((s,b)=>s+b.qty*b.prix,0);}
 function posNetTotal(){return posGrossTotal()-posRemiseTotal();}
 
@@ -2840,6 +2953,13 @@ function posUpdateCartBar(){
   const totalPrice=posNetTotal();
   if(totalItems===0){
     bar.innerHTML='<div style="text-align:center;color:var(--text3);font-size:12px;padding:4px 0;">Panier vide — sélectionne un produit</div>';
+  } else if(isGlovo()){
+    const brut=posGlovoBrutTotal();
+    bar.innerHTML=`<div style="font-size:12px;color:#00A082;font-weight:600;margin-bottom:6px;text-align:center;">🛵 Glovo ${fmtDH(brut)} − ${GLOVO_COMMISSION}% (${fmtDH(brut-totalPrice)}) = net ${fmtDH(totalPrice)}</div>
+    <div style="display:flex;gap:8px;">
+      <button class="btn btn-secondary" style="flex:1;font-size:13px;" onclick="posShowCart()">🛒 ${totalItems} article${totalItems>1?'s':''} — ${fmtDH(brut)}</button>
+      <button class="btn btn-primary" style="flex:1;font-size:13px;background:#00A082;border-color:#00A082;" onclick="saveVente()">✅ Valider Glovo</button>
+    </div>`;
   } else {
     bar.innerHTML=`<label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;margin-bottom:8px;padding:8px 10px;border-radius:var(--radius-sm);cursor:pointer;background:${posTpe?'var(--blue-light)':'var(--surface2)'};color:${posTpe?'var(--blue)':'var(--text2)'};border:0.5px solid ${posTpe?'var(--blue)':'var(--border)'};">
       <input type="checkbox" ${posTpe?'checked':''} onchange="posSetTpe(this.checked)" style="width:18px;height:18px;"> 💳 Paiement par carte (TPE)</label>
@@ -2896,7 +3016,9 @@ window.posShowCart=function(){
         <div style="font-size:13px;font-weight:600;">${item.recetteNom}</div>
         ${(item.supplements||[]).map(s=>`<div style="font-size:11px;color:var(--amber);">➕ ${s.nom}</div>`).join('')}
         ${(item.toppings||[]).map(t=>`<div style="font-size:11px;color:var(--blue);">🧂 ${t.nom}</div>`).join('')}
-        <div style="font-size:12px;color:var(--text3);">${fmtDH(item.prixUnit)} × ${item.qty} = <strong>${fmtDH(item.qty*item.prixUnit)}</strong></div>
+        ${item.glovo
+          ?`<div style="font-size:12px;color:var(--text3);">🛵 ${fmtDH(item.prixGlovo)} × ${item.qty} = <strong>${fmtDH(item.qty*item.prixGlovo)}</strong></div><div style="font-size:11px;color:#00A082;">Net après ${GLOVO_COMMISSION}% : ${fmtDH(item.qty*item.prixUnit)}</div>`
+          :`<div style="font-size:12px;color:var(--text3);">${fmtDH(item.prixUnit)} × ${item.qty} = <strong>${fmtDH(item.qty*item.prixUnit)}</strong></div>`}
       </div>
       <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
         <button class="qty-btn qty-btn-minus" onclick="posCartQty(${idx},-1)">−</button>
@@ -2921,6 +3043,17 @@ window.posShowCart=function(){
         <span style="font-size:14px;font-weight:700;min-width:22px;text-align:center;">${b.qty}</span>
         <button class="qty-btn qty-btn-plus" onclick="posBonCafeQty(${b.recetteId},1)">+</button>
       </div></div>`).join('');
+  if(isGlovo()){
+    const brut=posGlovoBrutTotal();
+    document.getElementById('pos-content').innerHTML=`
+      ${itemsHtml}
+      <div style="padding-top:12px;border-top:1px solid var(--border);font-size:13px;">
+        <div style="display:flex;justify-content:space-between;"><span>Total Glovo</span><strong>${fmtDH(brut)}</strong></div>
+        <div style="display:flex;justify-content:space-between;color:var(--danger);"><span>Commission ${GLOVO_COMMISSION}%</span><strong>−${fmtDH(brut-total)}</strong></div>
+        <div style="display:flex;justify-content:space-between;font-size:15px;font-weight:700;color:#00A082;margin-top:4px;"><span>Net Bubblily</span><span>${fmtDH(total)}</span></div>
+      </div>`;
+    return;
+  }
   document.getElementById('pos-content').innerHTML=`
     ${itemsHtml}
     ${cafeBonsHtml}
@@ -3097,6 +3230,12 @@ window.saveVente=async function(){
       supplements:item.supplements||[],
       toppings:item.toppings||[]
     };
+    if(item.glovo){
+      entry.glovo=true;
+      entry.prixGlovo=item.prixGlovo;
+      entry.commissionGlovo=item.commissionGlovo;
+      entry.glovoKey=item.glovoKey;
+    }
     if(item.comboId){
       entry.comboId=item.comboId;
       entry.comboNom=item.comboNom;
@@ -3126,9 +3265,16 @@ window.saveVente=async function(){
     await pushToFirebase('bonsPartenaires',{date:now.toISOString(),partenaire:PARTENAIRE,type:'cafe',recetteId:b.recetteId,recetteNom:b.nom,qty:b.qty,valeurUnit:cfgB.remise,remiseUnit:b.prix});
     total-=b.qty*b.prix;
   }
-  await pushToFirebase('historique',{type:'vente',date:now.toISOString(),entries,total});
-  posCart=[];posBonRemises=0;posBonsCafe=[];posTpe=false;
+  const glovoSave=isGlovo();
+  const brutGlovo=glovoSave?entries.reduce((s,e)=>s+e.qty*(e.prixGlovo||0),0):0;
+  await pushToFirebase('historique',{type:'vente',date:now.toISOString(),entries,total,...(glovoSave?{glovo:true,totalGlovo:brutGlovo,commissionGlovo:Math.round((brutGlovo-total)*100)/100}:{})});
+  posCart=[];posBonRemises=0;posBonsCafe=[];posTpe=false;posGlovoPending=null;
   closeModal('modal-vente');
+  if(glovoSave){
+    const nb=entries.reduce((s,e)=>s+e.qty,0);
+    toast(`🛵 Glovo : ${nb} article${nb>1?'s':''} — ${fmtDH(brutGlovo)} → net ${fmtDH(total)}`);
+    return;
+  }
   const tpeUsed=entries.length>0&&tpeFlagAtSave;
   const nbCombos=entries.filter(e=>e.isComboWrapper).length;
   const nbProds=entries.filter(e=>!e.comboId).length;
@@ -3178,7 +3324,7 @@ function buildCorrectionList(){
   // 2) Lister les produits hors menu
   const byProd={};
   ventesAujourd.forEach(v=>{
-    if(v.isComboWrapper||v.isComboComponent||v.comboId)return;
+    if(v.isComboWrapper||v.isComboComponent||v.comboId||v.glovo)return;
     if(!byProd[v.recetteNom])byProd[v.recetteNom]={nom:v.recetteNom,prix:v.prixUnit,qty:0};
     byProd[v.recetteNom].qty+=v.qty;
   });
@@ -3197,14 +3343,32 @@ function buildCorrectionList(){
       </div>
     </div></div>`).join('');
 
+  // 3) Commandes Glovo (une carte par commande validée)
+  const glovoCmds={};
+  ventesAujourd.forEach(v=>{if(!v.glovo)return;(glovoCmds[v.date]=glovoCmds[v.date]||[]).push(v);});
+  const glovoHtml=Object.entries(glovoCmds).sort((a,b)=>b[0].localeCompare(a[0])).map(([date,vs])=>{
+    const brut=vs.reduce((s,v)=>s+v.qty*(v.prixGlovo||0),0),net=vs.reduce((s,v)=>s+v.qty*v.prixUnit,0);
+    const time=new Date(date).toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'});
+    return `<div class="card" style="margin-bottom:8px;border:1px solid #00A082;"><div class="card-body">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+        <div><div class="list-name" style="color:#00A082;">🛵 Glovo · ${time}</div><div class="list-sub">${fmtDH(brut)} → net ${fmtDH(net)}</div></div>
+        <button class="btn btn-sm btn-danger" onclick="deleteGlovoCommande('${date}')">Supprimer</button>
+      </div>
+      <div style="font-size:11px;color:var(--text2);">${vs.map(v=>`${v.recetteNom} ×${v.qty} (${fmtDH(v.prixGlovo||0)})`).join(' · ')}</div>
+    </div></div>`;
+  }).join('');
+
   let html='';
+  if(glovoHtml){
+    html+=`<div style="font-size:11px;font-weight:700;color:#00A082;text-transform:uppercase;margin-bottom:6px;">Commandes Glovo</div>${glovoHtml}`;
+  }
   if(comboHtml){
-    html+=`<div style="font-size:11px;font-weight:700;color:#E66B3D;text-transform:uppercase;margin-bottom:6px;">Menus vendus</div>${comboHtml}`;
+    html+=`<div style="font-size:11px;font-weight:700;color:#E66B3D;text-transform:uppercase;margin:${glovoHtml?'12px 0 6px':'0 0 6px'};">Menus vendus</div>${comboHtml}`;
   }
   if(prodHtml){
     html+=`<div style="font-size:11px;font-weight:700;color:var(--text3);text-transform:uppercase;margin:${comboHtml?'12px 0 6px':'0 0 6px'};">Produits hors menu</div>${prodHtml}`;
   }
-  if(!comboHtml&&!prodHtml){
+  if(!comboHtml&&!prodHtml&&!glovoHtml){
     html='<div style="color:var(--text3);text-align:center;padding:20px;">Aucune vente à corriger</div>';
   }
   list.innerHTML=html;
@@ -3249,6 +3413,17 @@ window.deleteVenteProd=async function(nom){
   });
   for(const k of keys){await remove(ref(db,'stockapp/ventes/'+k));}
   toast(`🗑️ ${nom} supprimé`);buildCorrectionList();
+};
+
+// Supprimer une commande Glovo complète (toutes les lignes validées ensemble)
+window.deleteGlovoCommande=async function(date){
+  if(!confirm('Supprimer cette commande Glovo ?'))return;
+  const snapshot=await get(ref(db,'stockapp/ventes'));
+  if(!snapshot.exists())return;
+  const all=snapshot.val();
+  const keys=Object.keys(all).filter(k=>all[k].glovo&&all[k].date===date);
+  for(const k of keys){await remove(ref(db,'stockapp/ventes/'+k));}
+  toast('🗑️ Commande Glovo retirée');buildCorrectionList();
 };
 
 // Supprimer une instance complète de menu (wrapper + composants) du jour
@@ -3370,17 +3545,18 @@ function _renderHistEntryCard(h,opts){
       </div></div></div>`;
   }
   const isTpe=DB.ventes.some(v=>v.date===h.date&&v.tpe);
+  const isGlovoH=!!h.glovo;
   const summary=_summarizeEntries(h.entries||[]);
   const details=isOpen?`<div style="padding:8px 4px;border-top:0.5px solid var(--border);margin-top:6px;">${_renderEntryDetails(h.entries||[])}</div>`:'';
   return `<div class="card" style="margin-bottom:5px;cursor:pointer;" onclick="toggleHistEntry('${h.date}')">
     <div class="card-body" style="padding:8px 12px;">
       <div style="display:flex;align-items:center;justify-content:space-between;">
         <div style="flex:1;min-width:0;">
-          <div style="font-size:12px;font-weight:500;">🧾 ${dateLabel}</div>
+          <div style="font-size:12px;font-weight:500;">${isGlovoH?'🛵':'🧾'} ${dateLabel}${isGlovoH?` <span style="color:#00A082;font-weight:600;">Glovo</span>`:''}</div>
           <div style="font-size:11px;color:var(--text3);">${summary}</div>
         </div>
         <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
-          <button onclick="event.stopPropagation();toggleVenteTpe('${h.date}')" title="Basculer TPE" style="border:0.5px solid ${isTpe?'var(--blue)':'var(--border)'};background:${isTpe?'var(--blue-light)':'var(--surface2)'};color:${isTpe?'var(--blue)':'var(--text3)'};border-radius:6px;font-size:11px;font-weight:600;padding:3px 7px;cursor:pointer;">💳${isTpe?' TPE':''}</button>
+          ${isGlovoH?`<span style="font-size:10px;color:var(--text3);">Glovo ${fmtDH(h.totalGlovo||0)}</span>`:`<button onclick="event.stopPropagation();toggleVenteTpe('${h.date}')" title="Basculer TPE" style="border:0.5px solid ${isTpe?'var(--blue)':'var(--border)'};background:${isTpe?'var(--blue-light)':'var(--surface2)'};color:${isTpe?'var(--blue)':'var(--text3)'};border-radius:6px;font-size:11px;font-weight:600;padding:3px 7px;cursor:pointer;">💳${isTpe?' TPE':''}</button>`}
           <span class="badge badge-green">${fmtDH(h.total||0)}</span>
           <span style="font-size:14px;color:var(--text3);">${isOpen?'⌄':'›'}</span>
         </div>
@@ -3527,7 +3703,7 @@ function renderCaisse(){
   const totalVentes=DB.ventes.reduce((acc,v)=>{acc[v.recetteId]=(acc[v.recetteId]||0)+v.qty;return acc;},{});
   const datesWithVentes=getDatesWithVentes();
   // Top produits du jour : exclure wrappers (montrés à part en combos) et composants (détails sous combos)
-  const byProdToday={};ventesAujourd.filter(v=>!v.isComboWrapper&&!v.isComboComponent).forEach(v=>{byProdToday[v.recetteNom]=(byProdToday[v.recetteNom]||0)+v.qty;});
+  const byProdToday={};ventesAujourd.filter(v=>!v.isComboWrapper&&!v.isComboComponent&&!v.glovo).forEach(v=>{byProdToday[v.recetteNom]=(byProdToday[v.recetteNom]||0)+v.qty;});
   const firstDay=new Date(calYear,calMonth,1);const lastDay=new Date(calYear,calMonth+1,0);
   const startWDay=(firstDay.getDay()+6)%7;const days=[];
   for(let i=0;i<startWDay;i++){const d=new Date(calYear,calMonth,-(startWDay-1-i));days.push({d,other:true});}
@@ -3535,7 +3711,7 @@ function renderCaisse(){
   const rem=(7-days.length%7)%7;for(let i=1;i<=rem;i++){days.push({d:new Date(calYear,calMonth+1,i),other:true});}
   const selStr=calSelectedDate||todayStr;
   const ventesSel=getVentesForDate(selStr);const totalSel=ventesSel.reduce((s,v)=>s+v.qty*v.prixUnit,0)-remisesBonsJour(selStr)+encaissementsPartJour(selStr);
-  const byProdSel={};ventesSel.filter(v=>!v.isComboWrapper&&!v.isComboComponent).forEach(v=>{byProdSel[v.recetteNom]=(byProdSel[v.recetteNom]||0)+v.qty;});
+  const byProdSel={};ventesSel.filter(v=>!v.isComboWrapper&&!v.isComboComponent&&!v.glovo).forEach(v=>{byProdSel[v.recetteNom]=(byProdSel[v.recetteNom]||0)+v.qty;});
   const histAll=[...DB.historique].filter(h=>h.type==='vente').reverse();
   c.innerHTML=`
     <div class="kpi-grid">
@@ -3543,7 +3719,10 @@ function renderCaisse(){
       <div class="kpi-card"><div class="kpi-label">Unités vendues</div><div class="kpi-value">${totalUnitsJour}</div></div>
     </div>
     <div style="display:flex;gap:8px;margin-bottom:16px;">
-      <button class="btn btn-primary" onclick="openModal('modal-vente')" style="flex:2;">+ Saisir des ventes</button>
+      <button class="btn btn-primary" onclick="openVenteNormale()" style="flex:2;">+ Saisir des ventes</button>
+      <button class="btn btn-primary" onclick="openVenteGlovo()" style="flex:2;background:#00A082;border-color:#00A082;">🛵 Vente Glovo</button>
+    </div>
+    <div style="display:flex;gap:8px;margin:-8px 0 16px;">
       <button class="btn btn-secondary" onclick="openModal('modal-correction')" style="flex:1;font-size:12px;">✏️ Corriger</button>
     </div>
     <div class="section-title">Ventes d\'aujourd\'hui</div>
@@ -3551,8 +3730,9 @@ function renderCaisse(){
       const combosToday=getCombosVentesStats(ventesAujourd);
       const hasProds=Object.keys(byProdToday).length>0;
       const hasCombos=combosToday.length>0;
-      if(!hasProds&&!hasCombos)return '<div class="card"><div class="card-body"><div style="color:var(--text3);font-size:12px;text-align:center;padding:10px;">Aucune vente aujourd\'hui</div></div></div>';
-      let html='';
+      const glovoToday=glovoCardHtml(todayStr);
+      if(!hasProds&&!hasCombos&&!glovoToday)return '<div class="card"><div class="card-body"><div style="color:var(--text3);font-size:12px;text-align:center;padding:10px;">Aucune vente aujourd\'hui</div></div></div>';
+      let html=glovoToday;
       if(hasCombos){
         html+='<div class="card" style="margin-bottom:6px;"><div class="card-body">'+combosToday.map(c=>{
           const slotsHtml=Object.entries(c.bySlot).map(([slot,prods])=>{
@@ -3591,6 +3771,7 @@ function renderCaisse(){
       const hasCombos=combosSel.length>0;
       if(!hasProds&&!hasCombos&&ventesSel.length===0)return `<div class="card"><div class="card-body"><div style="color:var(--text3);font-size:12px;text-align:center;padding:10px;">Aucune vente ce jour</div>${_buildFermetureJour(selStr)}</div></div>`;
       let html=`<div class="card" style="margin-bottom:6px;"><div class="card-body"><div style="display:flex;justify-content:space-between;align-items:center;"><span style="font-size:12px;color:var(--text3);">Total ventes</span><span class="badge badge-green">${fmtDH(totalSel)}</span></div></div></div>`;
+      html+=glovoCardHtml(selStr);
       if(hasCombos){
         html+='<div class="card" style="margin-bottom:6px;"><div class="card-body">'+combosSel.map(c=>{
           const slotsHtml=Object.entries(c.bySlot).map(([slot,prods])=>{
@@ -3662,8 +3843,7 @@ window._updateFermetureTotaux = function _updateFermetureTotaux() {
   }
   if (totalAchats > 0 || tpe > 0) {
     const fondInitial = _getFondInitial();
-    const ventesJour = getVentesForDate(fmtDate(new Date()));
-    const totalVentes = ventesJour.reduce((s, v) => s + v.qty * v.prixUnit, 0) - remisesBonsJour(fmtDate(new Date())) + encaissementsPartJour(fmtDate(new Date()));
+    const totalVentes = ventesCaisseJour(fmtDate(new Date()));
     const ajuste = fondInitial + totalVentes - totalAchats - tpe;
     ajusteBox.style.display = 'block';
     document.getElementById('fermeture-ajuste-val').textContent = fmtDH(ajuste);
@@ -3721,8 +3901,8 @@ window.fermetureRemoveAchat = function(idx) {
 window.openModal_fermeture_setup = function() {
   const now = new Date();
   const todayStr = fmtDate(now);
-  const ventesJour = getVentesForDate(todayStr);
-  const totalVentes = ventesJour.reduce((s, v) => s + v.qty * v.prixUnit, 0) - remisesBonsJour(fmtDate(new Date())) + encaissementsPartJour(fmtDate(new Date()));
+  const ventesJour = getVentesForDate(todayStr).filter(v => !v.glovo);
+  const totalVentes = ventesCaisseJour(todayStr);
   const nbArticles = ventesJour.reduce((s, v) => s + v.qty, 0);
   const fondInitial = _getFondInitial();
   const totalTheorique = fondInitial + totalVentes;
@@ -3764,8 +3944,7 @@ window.openModal_fermeture_setup = function() {
 // Mise à jour dynamique de l'écart quand l'utilisateur tape le montant
 window.updateFermetureEcart = function() {
   const fondInitial = _getFondInitial();
-  const ventesJour = getVentesForDate(fmtDate(new Date()));
-  const totalVentes = ventesJour.reduce((s, v) => s + v.qty * v.prixUnit, 0) - remisesBonsJour(fmtDate(new Date())) + encaissementsPartJour(fmtDate(new Date()));
+  const totalVentes = ventesCaisseJour(fmtDate(new Date()));
   const totalTheorique = fondInitial + totalVentes;
   const totalAchats = fermetureAchats.reduce((s, a) => s + (parseFloat(a.montant) || 0), 0);
   const theoriqueAjuste = totalTheorique - totalAchats - fermetureTpeVal();
@@ -3820,8 +3999,8 @@ window.saveFermeture = async function() {
   const note = document.getElementById('fermeture-note').value.trim();
   const now = new Date();
   const todayStr = fmtDate(now);
-  const ventesJour = getVentesForDate(todayStr);
-  const totalVentes = ventesJour.reduce((s, v) => s + v.qty * v.prixUnit, 0) - remisesBonsJour(fmtDate(new Date())) + encaissementsPartJour(fmtDate(new Date()));
+  const ventesJour = getVentesForDate(todayStr).filter(v => !v.glovo);
+  const totalVentes = ventesCaisseJour(todayStr);
   const fondInitial = _getFondInitial();
   const totalTheorique = fondInitial + totalVentes;
   const achatsValides = fermetureAchats.filter(a => parseFloat(a.montant) > 0);
@@ -3859,7 +4038,7 @@ function tpeStatsFor(pred){
   const vals=Object.values(tx);
   const montant=vals.reduce((a,b)=>a+b,0);
   let net=0;
-  DB.ventes.forEach(v=>{if(pred(fmtDate(new Date(v.date))))net+=v.qty*v.prixUnit;});
+  DB.ventes.forEach(v=>{if(v.glovo)return;if(pred(fmtDate(new Date(v.date))))net+=v.qty*v.prixUnit;});
   DB.bons.forEach(b=>{if(pred(fmtDate(new Date(b.date))))net-=b.qty*(b.remiseUnit||0);});
   return{montant,nb:vals.length,net,especes:net-montant};
 }
